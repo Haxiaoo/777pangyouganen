@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>胖友们的777次感恩 · 细节探索</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin:0; padding:0; height:100%; overflow:hidden;
+    background:#efeeec; color:#4a3b2c;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-user-select:none; user-select:none;
+  }
+  body { display:flex; flex-direction:column; }
+
+  header {
+    flex:0 0 auto; padding:12px 16px 10px; text-align:center;
+    background:#efeeec; border-bottom:1px solid #e5d8c3;
+    box-shadow:0 2px 12px rgba(120,90,50,.06); z-index:10;
+  }
+  header h1 { margin:0; font-size:16px; font-weight:700; letter-spacing:1px; color:#c8792f; }
+  header p  { margin:3px 0 0; font-size:11px; color:#9a886f; letter-spacing:.5px; }
+
+  #stage { flex:1 1 auto; position:relative; min-height:0; background:#efeeec; overflow:hidden; }
+  #stage canvas { display:block; width:100%; height:100%; touch-action:none; }
+  #wm {
+    position:absolute; inset:0; z-index:2; pointer-events:none;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><text x='12' y='130' fill='%23c8792f' fill-opacity='0.13' font-size='21' font-family='sans-serif' transform='rotate(-28 12 130)'>A GIFT FROM ABOVE</text></svg>");
+    background-repeat:repeat;
+  }
+
+  #toolbar { position:absolute; top:12px; left:12px; z-index:9; display:flex; gap:6px; }
+  #toolbar button {
+    width:38px; height:38px; border:1px solid #d9c9b0; border-radius:8px;
+    background:#faf9f7; color:#c8792f;
+    font-size:19px; font-weight:700; line-height:1; cursor:pointer;
+    box-shadow:0 2px 8px rgba(120,90,50,.12); transition:background .15s,transform .1s;
+  }
+  #toolbar button.wide { width:auto; padding:0 11px; font-size:13px; }
+  #toolbar button:active { transform:scale(.94); }
+
+  #zoomLabel {
+    position:absolute; top:14px; right:12px; z-index:9;
+    background:#faf9f7; border:1px solid #d9c9b0; border-radius:14px;
+    padding:5px 11px; font-size:12px; color:#c8792f; font-weight:600;
+  }
+
+  footer {
+    flex:0 0 auto; padding:9px 14px; text-align:center;
+    background:#efeeec; border-top:1px solid #e5d8c3;
+    font-size:11px; line-height:1.7; color:#8d7b64; z-index:10;
+  }
+  footer .keys { color:#c8792f; font-weight:600; }
+  footer .note { font-size:10px; color:#b3a48d; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>胖友们的777次感恩</h1>
+  <p>A GIFT FROM ABOVE · 放大查看每一条细小的感恩</p>
+</header>
+
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="wm"></div>
+  <div id="toolbar">
+    <button id="btnIn"  title="放大">+</button>
+    <button id="btnOut" title="缩小">−</button>
+    <button id="btnHome" title="复位">⌂</button>
+    <button id="btnFull" class="wide" title="全屏">全屏</button>
+  </div>
+  <div id="zoomLabel">100%</div>
+</div>
+
+<footer>
+  <div><span class="keys">滚轮 / 双指</span> 缩放 · <span class="keys">拖拽</span> 移动 · 双击放大</div>
+  <div class="note">图片内嵌无外链，已禁用右键与拖拽保存 · 网页图片无法 100% 阻止截图，请尊重原创</div>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  var canvas = document.getElementById('cv');
+  var ctx = canvas.getContext('2d', { alpha: false });
+  var stage = document.getElementById('stage');
+  var label = document.getElementById('zoomLabel');
+
+  // 始终加载最高清原图（8533px），清晰度优先。
+  // 崩溃已由「视口裁剪 + 帧节流」解决——放大时只绘制屏幕可见区域，渲染开销恒定，
+  // 与图片总像素无关，因此无需降低分辨率。
+  var IMG_DATA = 'wordcloud.jpg';
+
+  var img = new Image();
+  var view = { scale: 1, tx: 0, ty: 0 };
+  var minScale = 0.1, maxScale = 8;
+  var fitted = false;
+  var baseScale = 1;
+  var drawPending = false;
+
+  function fit() {
+    var w = stage.clientWidth, h = stage.clientHeight;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#efeeec';
+    if (!img.width) return;
+    baseScale = Math.min(w / img.width, h / img.height) * 0.96;
+    view.scale = baseScale;
+    view.tx = (w - img.width * baseScale) / 2;
+    view.ty = (h - img.height * baseScale) / 2;
+    minScale = baseScale * 0.5;
+    // 上限约等于原始像素 1:1 后再放大 2 倍，足够看清细节且不会过度插值
+    maxScale = baseScale * 12;
+    fitted = true;
+  }
+
+  // 只绘制视口内可见的那一小块源图，无论原图多大，渲染开销都恒定
+  function draw() {
+    var w = stage.clientWidth, h = stage.clientHeight;
+    ctx.fillStyle = '#efeeec';
+    ctx.fillRect(0, 0, w, h);
+    if (!fitted) return;
+
+    var s = view.scale;
+    // 视口在图片像素坐标系中的范围
+    var sx = Math.max(0, (-view.tx) / s);
+    var sy = Math.max(0, (-view.ty) / s);
+    var sRight = Math.min(img.width, (w - view.tx) / s);
+    var sBottom = Math.min(img.height, (h - view.ty) / s);
+    var sw = sRight - sx, sh = sBottom - sy;
+    if (sw > 0 && sh > 0) {
+      var dx = view.tx + sx * s;
+      var dy = view.ty + sy * s;
+      ctx.drawImage(img, sx, sy, sw, sh, dx, dy, sw * s, sh * s);
+    }
+    label.textContent = Math.round(view.scale / baseScale * 100) + '%';
+  }
+
+  // 帧节流：一帧内多次操作只重绘一次，避免快速滑动时狂重绘导致卡顿
+  function requestDraw() {
+    if (drawPending) return;
+    drawPending = true;
+    requestAnimationFrame(function () {
+      drawPending = false;
+      draw();
+    });
+  }
+
+  function clamp() {
+    var w = stage.clientWidth, h = stage.clientHeight;
+    var iw = img.width * view.scale, ih = img.height * view.scale;
+    if (iw <= w) view.tx = (w - iw) / 2;
+    else view.tx = Math.min(0, Math.max(w - iw, view.tx));
+    if (ih <= h) view.ty = (h - ih) / 2;
+    else view.ty = Math.min(0, Math.max(h - ih, view.ty));
+  }
+
+  function zoomAt(factor, px, py) {
+    var old = view.scale;
+    var next = Math.min(maxScale, Math.max(minScale, old * factor));
+    if (next === old) return;
+    var wx = (px - view.tx) / old;
+    var wy = (py - view.ty) / old;
+    view.scale = next;
+    view.tx = px - wx * next;
+    view.ty = py - wy * next;
+    clamp(); requestDraw();
+  }
+
+  img.onload = function () { fit(); draw(); };
+  var fallbackChain = ['wordcloud.jpg', 'wordcloud_mobile.jpg', 'wordcloud_safe.jpg'];
+  img.onerror = function () {
+    // 仅当原图加载失败时才降级，正常情况下始终用高清原图
+    var i = fallbackChain.indexOf(IMG_DATA);
+    if (i >= 0 && i < fallbackChain.length - 1) { IMG_DATA = fallbackChain[i + 1]; img.src = IMG_DATA; }
+  };
+  img.src = IMG_DATA;
+
+  canvas.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    var r = canvas.getBoundingClientRect();
+    zoomAt(e.deltaY < 0 ? 1.18 : 1 / 1.18, e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+
+  canvas.addEventListener('dblclick', function (e) {
+    var r = canvas.getBoundingClientRect();
+    zoomAt(1.8, e.clientX - r.left, e.clientY - r.top);
+  });
+
+  var pointers = {};
+  var lastPinch = 0;
+  function centerOf() {
+    var ks = Object.keys(pointers);
+    var xs = [], ys = [];
+    for (var i = 0; i < ks.length; i++) { xs.push(pointers[ks[i]].x); ys.push(pointers[ks[i]].y); }
+    return { x: (xs[0] + xs[1]) / 2, y: (ys[0] + ys[1]) / 2, d: Math.hypot(xs[0] - xs[1], ys[0] - ys[1]) };
+  }
+  canvas.addEventListener('pointerdown', function (e) {
+    var r = canvas.getBoundingClientRect();
+    pointers[e.pointerId] = { x: e.clientX - r.left, y: e.clientY - r.top };
+    canvas.setPointerCapture(e.pointerId);
+    if (Object.keys(pointers).length === 2) lastPinch = centerOf().d;
+  });
+  canvas.addEventListener('pointermove', function (e) {
+    if (!pointers[e.pointerId]) return;
+    var r = canvas.getBoundingClientRect();
+    var prev = pointers[e.pointerId];
+    var cur = { x: e.clientX - r.left, y: e.clientY - r.top };
+    if (Object.keys(pointers).length === 1) {
+      view.tx += cur.x - prev.x;
+      view.ty += cur.y - prev.y;
+      clamp(); requestDraw();
+    } else {
+      pointers[e.pointerId] = cur;
+      var c = centerOf();
+      if (lastPinch) zoomAt(c.d / lastPinch, c.x, c.y);
+      lastPinch = c.d;
+    }
+    pointers[e.pointerId] = cur;
+  });
+  function endPointer(e) {
+    delete pointers[e.pointerId];
+    if (Object.keys(pointers).length < 2) lastPinch = 0;
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  var cx = function () { return stage.clientWidth / 2; };
+  var cy = function () { return stage.clientHeight / 2; };
+  document.getElementById('btnIn').onclick  = function () { zoomAt(1.6, cx(), cy()); };
+  document.getElementById('btnOut').onclick = function () { zoomAt(1 / 1.6, cx(), cy()); };
+  document.getElementById('btnHome').onclick = function () { fit(); requestDraw(); };
+  document.getElementById('btnFull').onclick = function () {
+    var el = document.documentElement;
+    if (!document.fullscreenElement) {
+      if (el.requestFullscreen) el.requestFullscreen();
+      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+    } else {
+      if (document.exitFullscreen) document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    }
+  };
+
+  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  document.addEventListener('dragstart', function (e) { e.preventDefault(); });
+
+  window.addEventListener('resize', function () { fit(); requestDraw(); });
+})();
+</script>
+</body>
+</html>
